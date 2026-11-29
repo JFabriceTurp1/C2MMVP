@@ -2946,6 +2946,14 @@ body{background:#f7f9fc;color:var(--text)}
  }
 }
 </style>
+<style id="tfab-c11-lab-correcteur-ui">
+.tpc-shell .tpc-editor > :first-child .v205-ae-card,
+.tpc-shell .tpc-editor > :first-child > .v205-ae-card {display:block!important;}
+#e7-toolbar {position:static!important;z-index:auto!important;background:transparent!important;border:0!important;border-bottom:1px solid #dbe4ee!important;border-radius:0!important;padding:5px 0 8px!important;margin-bottom:10px!important;}
+#e7-toolbar > strong,#e7-toolbar > small,#e7-status {display:none!important;}
+#e7-toolbar > div {margin:0!important;gap:6px!important;}
+#e7-toolbar button {font-size:12px!important;padding:5px 9px!important;}
+</style>
 </head>
 <body class="firebase-disabled-mode">
 <!-- V88 — DONNÉES DE RÉFÉRENCE RÉINTÉGRÉES DEPUIS V86.5
@@ -25805,6 +25813,373 @@ function install(){const p=getPanel();if(!p||p.querySelector('#tfab-e3-audit'))r
 })();
 </script>
 
+<!-- TFAB : intégration du correcteur V1 validé du laboratoire, sans endpoints LAB -->
+<script id="tfab-e7-direct-v1">
+(function(){
+'use strict';
+/* TFAB CONSOLIDATION C10 LAB — PDF V206 modèle ALPHA + publication préparée sur identifiant exact ; aucune publication automatique.
+   TFAB E7 — V1 original, ouverture directe des rendus R2 et brouillons persistants isolés.
+   Baseline V451.57.111 + E1/E4: no startup Cloud call; no change to native V1, D1 or R2.
+   Official validation deliberately gated by preflight/readback and user confirmation.
+*/
+const KEY='tp_correction_local_v54';
+const DB='TFAB_E7_V1_CORRECTIONS', STORE='entries';
+const OLD_DB='TFAB_E6_V1_BROUILLONS_LAB';
+const COPY_DB='fdmahy_corrections_v129', COPY_STORE='copies';
+const PREFIX='TPC-R2-V102-';
+let active=null, persisted=Promise.resolve(), revision=0;
+const nativeGet=Storage.prototype.getItem, nativeSet=Storage.prototype.setItem;
+const asString=v=>String(v??'');
+const esc=s=>asString(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const stringify=x=>JSON.stringify(x);
+const fieldsOf=r=>({marks:r.marks||{},comments234:r.comments234||{},levels:r.levels||{},criteriaLevels230:r.criteriaLevels230||{},note:r.note??'',appreciation:r.appreciation||'',noteModeV215:r.noteModeV215||'',noteCriteriaV45126:r.noteCriteriaV45126||[],savedEvaluationId:r.savedEvaluationId||'',correctedAt:r.correctedAt||'',workflowState:r.workflowState||'A_CORRIGER',pdfGeneratedAt:r.pdfGeneratedAt||'',correction:r.data?.correction||null});
+function indexRows(){const x=JSON.parse(nativeGet.call(localStorage,KEY)||'[]');if(!Array.isArray(x))throw Error('Index local non valide');return x}
+function openDB(name,version,upgrade){return new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>{try{upgrade?.(r.result,r.transaction)}catch(e){r.transaction.abort();reject(e)}};r.onerror=()=>reject(r.error||Error('IndexedDB inaccessible'));r.onblocked=()=>reject(Error('IndexedDB occupée'));r.onsuccess=()=>resolve(r.result)})}
+async function readEntry(id){const db=await openDB(DB,1,d=>{if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:'id'})});try{return await new Promise((ok,no)=>{const q=db.transaction(STORE,'readonly').objectStore(STORE).get(id);q.onsuccess=()=>ok(q.result||null);q.onerror=()=>no(q.error)})}finally{db.close()}}
+async function persistEntry(s,fields,rev){const db=await openDB(DB,1,d=>{if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:'id'})});try{
+ const payload={id:s.id,submissionId:s.remote.submission_id,fields,revision:rev,savedAt:new Date().toISOString(),origin:'TFAB_E7_V1',officialValidated:!!fields.correctedAt};
+ await new Promise((ok,no)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).put(payload);tx.oncomplete=ok;tx.onerror=()=>no(tx.error||Error('Écriture refusée'));tx.onabort=()=>no(tx.error||Error('Écriture annulée'))});
+ const back=await new Promise((ok,no)=>{const q=db.transaction(STORE,'readonly').objectStore(STORE).get(s.id);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+ if(!back||back.revision!==rev||stringify(back.fields)!==stringify(fields))throw Error('Vérification du brouillon impossible');return back;
+}finally{db.close()}}
+async function oldDraft(id){try{const db=await openDB(OLD_DB);try{if(!db.objectStoreNames.contains('drafts'))return null;return await new Promise((ok,no)=>{const q=db.transaction('drafts','readonly').objectStore('drafts').get(id);q.onsuccess=()=>ok(q.result||null);q.onerror=()=>no(q.error)})}finally{db.close()}}catch{return null}}
+async function archiveCopy(id){const db=await openDB(COPY_DB);try{if(!db.objectStoreNames.contains(COPY_STORE))throw Error('Archive IndexedDB absente');return await new Promise((ok,no)=>{const q=db.transaction(COPY_STORE,'readonly').objectStore(COPY_STORE).get(id);q.onsuccess=()=>ok(q.result||null);q.onerror=()=>no(q.error)})}finally{db.close()}}
+function status(txt,bad=false){const el=document.querySelector('#e7-status');if(el){el.textContent=txt;el.style.color=bad?'#b91c1c':'#166534'}}
+function proxyGet(k){if(this===localStorage&&asString(k)===KEY&&active)return stringify(active.rows);return nativeGet.apply(this,arguments)}
+function proxySet(k,v){if(this===localStorage&&asString(k)===KEY&&active)return virtualWrite(v);return nativeSet.apply(this,arguments)}
+function installProxy(){Storage.prototype.getItem=proxyGet;Storage.prototype.setItem=proxySet;if(Storage.prototype.getItem!==proxyGet||Storage.prototype.setItem!==proxySet)throw Error('Registre virtuel indisponible')}
+function restoreProxy(){if(Storage.prototype.getItem===proxyGet)Storage.prototype.getItem=nativeGet;if(Storage.prototype.setItem===proxySet)Storage.prototype.setItem=nativeSet}
+function virtualWrite(payload){if(!active)throw Error('Session de correction inactive');const list=JSON.parse(asString(payload));if(!Array.isArray(list))throw Error('Écriture du registre incorrecte');const row=list.find(x=>asString(x.id)===active.id);if(!row)throw Error('Copie absente du registre corrigé');const others=list.filter(x=>asString(x.id)!==active.id);if(stringify(others)!==active.untouchedJSON)throw Error('Modification des copies historiques bloquée');const fresh=fieldsOf(row);const s=active;
+// Consultation : le moteur V1 peut preparer sa vue en memoire, mais aucune
+// modification n'est ecrite dans le registre E7 ni dans l'historique officiel.
+if(s.readOnly){
+  const original=s.readOnlyFields||{};
+  // Reimposer les références originales dans la copie éphémère.
+  // Aucune action de V1 dans ce mode ne remplace les champs persistés.
+  row.savedEvaluationId=original.savedEvaluationId||'';
+  row.correctedAt=original.correctedAt||'';
+  row.workflowState=original.workflowState||'CORRIGE';
+  s.rows=list;
+  return;
+}
+active.rows=list;const r=++revision;status('Enregistrement du brouillon et vérification…');persisted=persisted.then(()=>persistEntry(s,fresh,r)).then(()=>{if(active===s&&r===revision)status('Correction sauvegardée et relue dans IndexedDB ✓')});persisted.catch(e=>{s.error=asString(e?.message||e);status('ÉCHEC de sauvegarde : '+s.error,true);console.error('TFAB E7',e)});
+}
+async function flush(s=active){if(!s)throw Error('Session absente');if(s.readOnly){const e=await readEntry(s.id);if(!e||!e.fields?.correctedAt)throw Error('Preuve de correction validee indisponible');return e;}await persisted;if(s.error)throw Error(s.error);const row=s.rows.find(x=>asString(x.id)===s.id);const expected=fieldsOf(row);const latest=await readEntry(s.id);if(!latest||stringify(latest.fields)!==stringify(expected))throw Error('Le brouillon n’a pas été relu intégralement');return latest}
+async function close(){
+ if(!active)return;
+ const s=active;
+ try{await flush(s)}catch(e){alert('Sauvegarde non confirmée : '+e.message+'\nExportez le brouillon avant de quitter.');return}
+ active=null;c21StopAutoEvalWatch();restoreProxy();
+ // C23 : les protections de navigation V148/V217 bloquent un retour asynchrone
+ // si l'ancien correcteur est encore dans le DOM. Retirer seulement sa vue,
+ // puis demander explicitement le retour par la fonction originale existante.
+ if(s.readOnly){
+  const shell=document.querySelector('#main .tpc-shell');
+  if(shell)shell.remove();
+  window.__v217ReturnToList=true;
+  window.__v76ForceTpList=true;
+ }
+ try{originalPage?.()}catch(e){console.warn('Retour liste E7',e);alert('Retour aux copies corrigées impossible : '+String(e?.message||e))}
+}
+function download(filename,data){const url=URL.createObjectURL(new Blob([stringify(data)],{type:'application/json;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),25000)}
+async function exportDraft(){if(!active)return;try{const d=await flush();download('TFAB_E7_BROUILLON_'+active.remote.submission_id+'.json',{format:'TFAB-E7-V1-DRAFT',submissionId:active.remote.submission_id,savedAt:d.savedAt,fields:d.fields,originalUnchanged:true});status('Brouillon exporté et vérifié ✓')}catch(e){alert('Export impossible : '+e.message)}}
+function prepareConsultationPDF(s){
+ if(active!==s||!s.readOnly)throw Error('Session de consultation invalide');
+ const saved=s.readOnlyFields||{};
+ if(!saved.correctedAt||!Number.isFinite(Number(saved.note))||Number(saved.note)<0||Number(saved.note)>20)
+   throw Error('Date ou note de correction manquante : export interdit');
+ const row=s.rows.find(x=>asString(x.id)===s.id);
+ if(!row||asString(row.data?.code)!==asString(s.tpCode)||!asString(s.remote?.submission_id))
+   throw Error('Copie ou identifiant du rendu incoherent');
+ const shell=document.querySelector('.tpc-shell');
+ if(!shell||!shell.querySelector('.tpc-editor'))throw Error('Correcteur V1 non affiche');
+ // La vue en consultation est deja verrouillee. Elle est copiee pour impression
+ // sans toucher au registre, a l'historique, ni a la fonction de validation.
+ const page=document.createElement('div');
+ page.className='tfab-c2-print';
+ const heading=document.createElement('header');
+ heading.innerHTML='<h1>TFAB — Copie corrigée (export local)</h1>';
+ const meta=document.createElement('div');meta.className='c2-meta';
+ const label=(k,v)=>{const el=document.createElement('div');const b=document.createElement('b');b.textContent=k+' : ';el.append(b,document.createTextNode(asString(v)));meta.appendChild(el)};
+ label('Elève',s.student);label('Classe',row.data?.classe||s.remote?.classe);label('Code TP',s.tpCode);
+ label('Identifiant du rendu Cloudflare',s.remote.submission_id);
+ label('Note enregistrée',String(saved.note).replace('.',',')+' / 20');
+ label('Date de correction',saved.correctedAt);
+ label('Evaluation liée (déclarative)',saved.savedEvaluationId||'non renseignée');
+ heading.appendChild(meta);page.appendChild(heading);
+ const content=shell.querySelector('.tpc-editor').cloneNode(true);
+ content.querySelectorAll('button,[role=button],input[type=button],input[type=submit],.tpc-pdfhint,#tfab90-pdf-help').forEach(el=>el.remove());
+ content.querySelectorAll('textarea').forEach(el=>{const t=document.createElement('div');t.className='c2-field';t.textContent=el.value||'';el.replaceWith(t)});
+ content.querySelectorAll('input').forEach(el=>{const t=document.createElement('span');t.className='c2-field';t.textContent=el.type==='checkbox'||el.type==='radio'?(el.checked?'✓':'☐'):(el.value||'');el.replaceWith(t)});
+ content.querySelectorAll('select').forEach(el=>{const t=document.createElement('span');t.className='c2-field';t.textContent=el.selectedOptions?.[0]?.textContent||'';el.replaceWith(t)});
+ content.querySelectorAll('*').forEach(el=>{for(const attr of [...el.attributes])if(attr.name.startsWith('on'))el.removeAttribute(attr.name);el.removeAttribute('contenteditable')});
+ page.appendChild(content);
+ const footer=document.createElement('footer');footer.textContent='Export local en lecture seule — identité et note issues du registre E7. Rattachement à l’évaluation centrale et dépôt Cloudflare non certifiés.';page.append(footer);
+ const popup=window.open('','_blank');if(!popup)throw Error('Fenêtre d’impression bloquée : autoriser les fenêtres pour ce site');
+ const css=[...document.querySelectorAll('style')].map(x=>x.textContent).join('\n');
+ // L’impression se fait dans une nouvelle fenêtre. Rien n'est enregistré dans les stockages.
+ popup.document.open();popup.document.write('<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>TFAB - Corrigé local - '+esc(s.student)+'</title><style>'+css+'</style><style>body{background:#fff!important;color:#172033!important;font:13px Arial,sans-serif;margin:12mm!important}.tfab-c2-print{display:block!important;max-width:190mm;margin:auto}.tfab-c2-print h1{font-size:22px;margin:0 0 12px}.tfab-c2-print .c2-meta{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:12px;background:#f0f5fb;border:1px solid #ddd;border-radius:6px;margin-bottom:14px}.tfab-c2-print .tpc-editor{display:block!important;width:100%!important;max-width:none!important;position:static!important;overflow:visible!important}.tfab-c2-print .tpc-editor>div,.tfab-c2-print .tpc-card{break-inside:auto!important;position:static!important;max-height:none!important;overflow:visible!important}.tfab-c2-print aside{position:static!important;max-height:none!important;overflow:visible!important}.tfab-c2-print .c2-field{white-space:pre-wrap}.tfab-c2-print footer{margin-top:20px;padding-top:10px;border-top:1px solid #999;font-size:10px}.tfab-c2-toolbar{position:sticky;top:0;background:#fff;padding:12px;border-bottom:2px solid #ddd;z-index:5}@media print{.tfab-c2-toolbar{display:none!important}body{margin:8mm!important}@page{size:A4 portrait;margin:10mm}}</style></head><body><div class="tfab-c2-toolbar"><button onclick="window.print()">Imprimer / Enregistrer en PDF</button> <span>Vérifier l’aperçu avant l’enregistrement</span></div>'+page.outerHTML+'</body></html>');popup.document.close();
+}
+// C13 LAB : affichage uniquement, depuis la copie déjà vérifiée par begin().
+// Ne change ni le registre, ni la correction, ni les mécanismes Cloudflare/PDF.
+// C21 LAB : l'editeur V1 peut reconstruire sa zone gauche pendant la notation.
+// Surveillance visuelle uniquement ; aucune ecriture aux donnees, notes ou Cloudflare.
+let c21AutoEvalObserver=null,c21AutoEvalSession=null;
+function c21StopAutoEvalWatch(){
+ if(c21AutoEvalObserver)c21AutoEvalObserver.disconnect();
+ c21AutoEvalObserver=null;c21AutoEvalSession=null;
+}
+function c21WatchAutoEval(s){
+ if(c21AutoEvalSession===s&&c21AutoEvalObserver)return;
+ c21StopAutoEvalWatch();
+ if(active!==s)return;
+ c21AutoEvalSession=s;
+ c21AutoEvalObserver=new MutationObserver(()=>{
+  if(active!==s){c21StopAutoEvalWatch();return;}
+  const shell=document.querySelector('.tpc-shell');
+  const left=shell?.querySelector('.tpc-editor > :first-child');
+  if(left&&!left.querySelector('#c13-auto-evaluation'))c13ShowAutoEvaluation(s,shell);
+ });
+ c21AutoEvalObserver.observe(document.body,{childList:true,subtree:true});
+}
+function c13ShowAutoEvaluation(s,shell){
+ try{
+  if(active!==s || !shell || !shell.querySelector('.tpc-editor'))return;
+  const left=shell.querySelector('.tpc-editor > :first-child');
+  if(!left || left.querySelector('#c13-auto-evaluation'))return;
+  const row=s.rows.find(r=>asString(r.id)===asString(s.id));
+  const data=row?.data;
+  const a=data?.autoEvaluation || data?.auto_evaluation;
+  if(!a || typeof a!=='object')return;
+  const card=document.createElement('section');
+  card.id='c13-auto-evaluation';card.className='tpc-card';
+  card.style.cssText='display:block!important;visibility:visible!important;border:2px solid #93c5fd;background:#eff6ff;margin:0 0 14px;padding:14px;border-radius:10px;color:#172033';
+  const note=a.noteEleve??a.autoNote??a.note??a.noteCalculee;
+  const values=[['Organisation',a.organisation],['Résultats',a.resultats],['Autonomie',a.autonomie],['Confiance',a.confiance]];
+  const heading=document.createElement('h3');heading.textContent='Auto-évaluation de l’élève';heading.style.margin='0 0 8px';card.appendChild(heading);
+  const p=document.createElement('p');p.style.margin='0 0 8px';p.textContent='Note déclarée : '+(note??'—')+' / 20';card.appendChild(p);
+  const grid=document.createElement('div');grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px';
+  values.forEach(([name,val])=>{const item=document.createElement('div');item.style.cssText='padding:7px;background:#fff;border-radius:6px';item.textContent=name+' : '+(val??'—');grid.appendChild(item)});card.appendChild(grid);
+  const comment=document.createElement('p');comment.style.margin='10px 0 0';comment.textContent='Commentaire élève : '+(a.commentaire??a.comment??'—');card.appendChild(comment);
+  left.prepend(card);
+ }catch(e){console.warn('C13 affichage auto-évaluation indisponible',e)}
+}
+function toolbar(s){if(active!==s)return;const shell=document.querySelector('.tpc-shell');if(!shell)return;c13ShowAutoEvaluation(s,shell);c21WatchAutoEval(s);const existing=document.getElementById('e7-toolbar');if(existing)return;
+ if(s.readOnly){
+  const div=document.createElement('section');div.id='e7-toolbar';div.style.cssText='position:sticky;top:0;z-index:10050;background:#f0fdf4;border:1px solid #86efac;padding:8px 12px;border-radius:9px;margin:0 0 10px;color:#166534;font:13px system-ui';
+  const f=s.readOnlyFields||{};
+  // C23 : diagnostic conservé pour dépannage, mais replié. Pas de message
+  // alarmant sur Cloudflare : cette vue est ouverte depuis les corrigés publiés.
+  div.innerHTML='<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span><strong>✓ Copie corrigée — consultation seule</strong> · <span id="c23-student"></span> · <span id="c23-note"></span>/20</span><button id="e76-back" type="button" style="border:1px solid #86a8be;border-radius:7px;background:white;color:#164c78;padding:7px 12px;font-weight:700;cursor:pointer">← Retour aux copies corrigées</button></div><details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:#475569">Informations techniques (facultatif)</summary><div id="e76-proof" style="font:11px/1.5 monospace;overflow-wrap:anywhere;white-space:pre-wrap;background:#fff;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:6px"></div><button id="e76-report" type="button">Exporter le diagnostic JSON</button> <button id="e7-c2-pdf" type="button">Préparer un PDF local</button></details>';
+  div.querySelector('#c23-student').textContent=s.student;
+  div.querySelector('#c23-note').textContent=String(f.note??'—').replace('.',',');
+  shell.prepend(div);
+  const proof={submissionId:asString(s.remote.submission_id),copyId:s.id,student:asString(s.student),tp:asString(s.tpCode),savedEvaluationId:asString(f.savedEvaluationId),note:f.note??'',correctedAt:asString(f.correctedAt),workflowState:asString(f.workflowState),pdfGeneratedAt:asString(f.pdfGeneratedAt),hasComments:Object.keys(f.comments234||{}).length,hasMarks:Object.keys(f.marks||{}).length,hasCorrection:!!f.correction};
+  div.querySelector('#e76-proof').textContent=Object.entries(proof).map(([k,v])=>k+' : '+v).join('\n');
+  div.querySelector('#e76-report').onclick=()=>download('TFAB_E76_DIAGNOSTIC_'+asString(s.remote.submission_id)+'.json',{format:'TFAB-E7.6-READONLY-DIAGNOSTIC',generatedAt:new Date().toISOString(),...proof,notice:'Ne constitue pas une preuve de correspondance avec les evaluations centrales.'});
+  div.querySelector('#e7-c2-pdf').onclick=()=>{try{prepareConsultationPDF(s)}catch(e){alert('Export local impossible : '+String(e?.message||e))}};
+  div.querySelector('#e76-back').onclick=close;
+  const lockdown=()=>{if(active!==s)return;const current=document.querySelector('.tpc-shell');if(!current)return;
+   current.querySelectorAll('input,textarea,select').forEach(el=>{el.readOnly=true;el.disabled=true;});
+   current.querySelectorAll('button').forEach(el=>{if(div.contains(el))return;el.disabled=true;el.setAttribute('aria-disabled','true');el.title='Consultation seule';});
+  };
+  lockdown();setTimeout(lockdown,200);setTimeout(lockdown,1000);
+  return;
+ }
+
+ const div=document.createElement('section');div.id='e7-toolbar';div.style.cssText='position:sticky;top:0;z-index:1001;background:#f0f9ff;border:2px solid #0284c7;padding:10px 12px;border-radius:10px;margin:0 0 10px;color:#0c4a6e;font:14px system-ui';
+ div.innerHTML='<strong>TFAB E7 · Portail Correcteur Validé V1 · Copie Cloudflare</strong><div id="e7-status" style="margin:5px 0;color:#166534">Ouverture directe ; brouillon dans IndexedDB, index historique intact.</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" id="e7-export">Sauvegarder le brouillon JSON</button><button type="button" id="e7-back">Retour aux copies rendues</button></div><small style="display:block;margin-top:7px">La validation officielle conserve le moteur V1 ; vérifier son PDF et la confirmation Cloudflare après validation. Aucune copie originale n’est remplacée.</small>';
+ shell.prepend(div);div.querySelector('#e7-export').onclick=exportDraft;div.querySelector('#e7-back').onclick=close;
+ status('Prêt : les questions, barèmes et calculs proviennent du correcteur V1.');
+}
+async function begin(remote,doc,proof){
+ if(active)throw Error('Terminez ou fermez la correction E7 en cours.');
+ if(!proof?.verified)throw Error('Identité Cloudflare non vérifiée');
+ if(!['2MAC1','C2MMVP','BETA'].includes(asString(remote?.classe).toUpperCase()))throw Error('Classe non autorisée');
+ const id=asString(proof.id);if(!id.startsWith(PREFIX)||id!==PREFIX+asString(remote.submission_id))throw Error('Identifiant unique de copie incompatible');
+ const archived=await archiveCopy(id);if(!archived?.data)throw Error('Copie complète introuvable');
+ // E7.5 LAB: l'identite attestée par le module d'archivage est obligatoire.
+ // Les anciens JSON peuvent ne pas embarquer submissionId ; ce champ facultatif
+ // ne doit toutefois jamais contredire l'identite de l'archive.
+ const identity=archived.tfab102Identity||{};
+ const expected={sub:asString(remote.submission_id).trim(),campaign:asString(remote.campaign_id).trim(),user:asString(remote.user_id).trim()};
+ const norm=v=>asString(v).trim();
+ if(!expected.sub||!expected.campaign||!expected.user||
+    norm(identity.sub)!==expected.sub||norm(identity.campaign)!==expected.campaign||norm(identity.user)!==expected.user||
+    archived.tfab102Archive!==true)throw Error('Identite archivee non confirmee : ouverture protegee');
+ const c=archived.data.cloud451||{},su=archived.data.submission||{};
+ // Comparer chaque champ lorsqu'il est present, meme si l'autre champ est vide.
+ // Un conflit entre deux champs embarques est aussi bloquant.
+ for(const [label,values,wanted] of [
+   ['rendu',[c.submissionId,su.submissionId],expected.sub],
+   ['campagne',[c.campaignId,su.campaignId],expected.campaign],
+   ['eleve',[c.userId,su.userId],expected.user]
+ ])for(const value of values){if(norm(value)&&norm(value)!==wanted)throw Error('Incompatibilite '+label+' entre archive et Cloudflare');}
+ // Le document actuellement telecharge doit egalement correspondre a la copie archivee.
+ const dc=doc?.cloud451||{},ds=doc?.submission||{};
+ for(const [label,values,wanted] of [
+   ['rendu',[dc.submissionId,ds.submissionId],expected.sub],
+   ['campagne',[dc.campaignId,ds.campaignId],expected.campaign],
+   ['eleve',[dc.userId,ds.userId],expected.user]
+ ])for(const value of values){if(norm(value)&&norm(value)!==wanted)throw Error('Incompatibilite '+label+' dans le rendu actuel');}
+
+ const project=archived.data.tpProject||archived.data.project||archived.data.projetTP||archived.data.tp?.project;
+ if(!Array.isArray(project?.questions)||!project.questions.length)throw Error('Questions originales absentes de l’archive');
+ const before=indexRows();if(before.some(x=>asString(x.id)===id))throw Error('Cette copie possède déjà une référence historique : utiliser le correcteur normal');
+ const e7=await readEntry(id),e6=e7?null:await oldDraft(id);const fields=e7?.fields||e6?.fields||{};
+ const isReadOnly=!!fields.correctedAt;
+ if(isReadOnly&&!e7)throw Error('Correction validee non confirmee dans le registre E7');
+ const fresh={id,signature:'E7-V1|'+asString(remote.submission_id),fileName:'TP_RENDU_'+remote.submission_id+'.json',importedAt:new Date().toISOString(),data:archived.data,workflowState:'A_CORRIGER',marks:{},comments234:{},levels:{},note:'',appreciation:'',...fields};
+ if(fields.correction)fresh.data={...archived.data,correction:fields.correction};
+ const s={id,remote,rows:[...before,fresh],untouchedJSON:stringify(before),error:null,validating:false,pdfOk:null,readOnly:isReadOnly,readOnlyFields:isReadOnly?JSON.parse(stringify(fields)):null,student:[archived.data.eleve?.nom,archived.data.eleve?.prenom].filter(Boolean).join(' '),tpCode:archived.data.code||''};
+ active=s;revision=e7?.revision||0;persisted=Promise.resolve();
+ try{installProxy();if(!e7&&!s.readOnly){const initial=fieldsOf(fresh);await persistEntry(s,initial,revision)}
+ if(typeof window.tpCorrectionOpen!=='function')throw Error('Correcteur historique absent');
+ await window.tpCorrectionOpen(id);
+ if(s.readOnly){document.querySelectorAll('.tpc-shell input,.tpc-shell textarea,.tpc-shell select,.tpc-shell button').forEach(el=>{el.disabled=true;});}
+ toolbar(s);setTimeout(()=>toolbar(s),300);setTimeout(()=>toolbar(s),1850);
+ }catch(e){active=null;restoreProxy();throw e}
+}
+// C22 LAB — Consultation d'une correction déjà publiée, sans modification ni nouveau rendu.
+// Le bouton est offert dans l'inventaire Cloudflare confirmé. La lecture détaillée
+// exige l'archive originale ET le registre E7 validé présents sur CE poste.
+window.tfabC22OpenReadOnly=async function(submissionId,requestedClass){
+ try{
+  const sub=asString(submissionId).trim();
+  if(!/^[0-9a-f-]{36}$/i.test(sub))throw Error('Identifiant de rendu incorrect');
+  if(active)throw Error('Une copie est déjà ouverte. Fermez-la avant une autre consultation.');
+  const cls=asString(requestedClass).trim().toUpperCase();
+  if(!['BETA','2MAC1','C2MMVP'].includes(cls))throw Error('Classe non autorisée');
+  const id=PREFIX+sub;
+  const archived=await archiveCopy(id);
+  if(!archived?.tfab102Archive||!archived.data)throw Error('Archive originale introuvable sur cet appareil. Utilisez JSON ou PDF ; aucune correction ne sera recréée.');
+  const identity=archived.tfab102Identity||{};
+  const campaign=asString(identity.campaign).trim(),user=asString(identity.user).trim();
+  if(asString(identity.sub).trim()!==sub||!/^[0-9a-f-]{36}$/i.test(campaign)||!/^\d+$/.test(user))
+   throw Error('Identité de l’archive non vérifiée');
+  const fileClass=asString(archived.data.classe||archived.data.identite?.classe).trim().toUpperCase();
+  if(fileClass!==cls)throw Error('Classe de l’archive différente de la classe affichée');
+  const entry=await readEntry(id);
+  const fields=entry?.fields||{};
+  if(!entry?.officialValidated||!fields.correctedAt||!fields.savedEvaluationId)
+   throw Error('Correction officielle E7 non retrouvée sur ce poste. Consultation PDF ou JSON possible depuis Cloudflare, sans réécriture.');
+  const remote={submission_id:sub,campaign_id:campaign,user_id:user,classe:cls};
+  // begin() effectue à nouveau les contrôles d'identité de l'archive et de la copie.
+  await begin(remote,archived.data,{verified:true,id});
+  if(!active?.readOnly)throw Error('Verrouillage lecture seule non confirmé');
+ }catch(e){
+  console.warn('C22 consultation arrêtée sans modification',e);
+  alert('Consultation professeur indisponible : '+String(e?.message||e)+'\nAucune note, copie ou historique modifié.');
+ }
+};
+const previousShow=window.tfab451102Show;
+if(typeof previousShow!=='function'||typeof window.tpCorrectionOpen!=='function'){console.warn('TFAB E7: correcteur ou consultation secours indisponible');return}
+window.tfab451102Show=function(doc,remote,proof){
+ const main=document.getElementById('main');if(main)main.innerHTML='<div style="padding:26px;font:16px system-ui"><h2>Ouverture dans le Portail Correcteur V1…</h2><p>Contrôle de l’archive et du registre sécurisé.</p></div>';
+ void begin(remote,doc,proof).catch(e=>{console.error('TFAB E7 : ouverture directe',e);alert('Ouverture V1 impossible : '+e.message+'\nLa copie reste intacte. Consultation de secours disponible.');previousShow.call(window,doc,remote,proof)});
+};
+const originalPage=window.tpCorrectionPage;
+if(typeof originalPage==='function')window.tpCorrectionPage=function(...args){if(active&&!active.validating){void close();return}return originalPage.apply(this,args)};
+// The original validator is only invoked after the current draft is reread.
+const originalValidate=window.tpCorrectionValidate;
+window.tpCorrectionValidate=async function(...args){
+ if(!active)return originalValidate?.apply(this,args);
+ const s=active;if(s.readOnly){alert('E7.6 : correction déjà validée. Validation interdite en consultation seule.');return false}if(s.validating)return false;
+ try{
+  await flush(s);
+  // Aucun appel au validateur V1 si le registre ou la vue porte deja une
+  // reference officielle : V1 peut supprimer une evaluation avant de la recreer.
+  const persistedBefore=await readEntry(s.id);
+  const currentRow=s.rows.find(x=>asString(x.id)===s.id);
+  const persistedFields=persistedBefore?.fields||{};
+  if(currentRow?.correctedAt||currentRow?.savedEvaluationId||persistedFields.correctedAt||persistedFields.savedEvaluationId){
+    throw Error('Une correction ou reference officielle existe deja pour ce rendu : aucune nouvelle validation.');
+  }
+  if(indexRows().some(x=>asString(x.id)===s.id))
+    throw Error('Cette copie existe dans le registre historique : validation directe interdite.');
+  if(!confirm('Valider officiellement cette copie avec le correcteur V1 ?\nLa note sera enregistrée dans les évaluations et le PDF pourra être publié dans Cloudflare.\nL’original du rendu ne sera pas modifié.'))return false;
+  s.validating=true;status('Validation V1 en cours ; contrôle de persistance du registre…');
+  const out=await originalValidate.apply(this,args);
+  await flush(s);
+  const row=s.rows.find(x=>asString(x.id)===s.id);
+  if(!row?.correctedAt||!row?.savedEvaluationId){status('Validation non confirmée : vérifiez le message du correcteur avant de quitter.',true);return out}
+  s.officialValidated=true;status('Correction validée ; PDF généré localement. Aucune publication automatique lancée.');active=null;restoreProxy();try{originalPage?.()}catch(e){console.warn('Rafraîchissement du portail après validation',e)}try{await tfabC10Prepare(s)}catch(e){console.warn('Préparation Cloudflare facultative refusée ; PDF conservé',e)}return out;
+ }catch(e){s.error=asString(e?.message||e);status('Validation interrompue : '+s.error,true);alert('TFAB E7 : validation non confirmée. '+s.error);return false}finally{s.validating=false}
+};
+// E7.6: neutraliser l'ecriture via les commandes historiques, y compris les appels directs.
+for(const fn of ['tpCorrectionDraftSave','tpCorrectionSetLevel','tpCorrectionAutoLevels']){
+ const original=window[fn];if(typeof original==='function')window[fn]=function(...args){if(active?.readOnly)return false;return original.apply(this,args)};
+}
+
+// Production : aucune publication LAB automatique ni appel au Worker BETA.
+// Les copies et le PDF restent sous contrôle de la version en utilisation.
+async function tfabC10Prepare(){ return false; }
+async function tfabC6PdfOnValidation(session){
+ if(!session||active!==session||session.readOnly)throw Error('Session de validation invalide');
+ const persisted=await flush(session),f=persisted?.fields||{};
+ if(!f.correctedAt||!f.savedEvaluationId)throw Error('Validation ou identifiant d’évaluation non confirmé : PDF interdit');
+ const row=session.rows.find(x=>asString(x.id)===session.id);
+ if(!row||!Number.isFinite(Number(f.note))||Number(f.note)<0||Number(f.note)>20)throw Error('Note définitive non confirmée');
+ const archive=await archiveCopy(session.id);
+ if(!archive?.tfab102Archive||asString(archive.tfab102Identity?.sub)!==asString(session.remote.submission_id)||
+    asString(archive.tfab102Identity?.campaign)!==asString(session.remote.campaign_id)||
+    asString(archive.tfab102Identity?.user)!==asString(session.remote.user_id))throw Error('Identité du rendu non confirmée');
+ const builder=window.tpV206PdfV74?.buildPdfPages;
+ if(typeof builder!=='function')throw Error('Moteur PDF V206 de référence indisponible');
+ if(!window.jspdf?.jsPDF||typeof window.html2canvas!=='function')throw Error('Bibliothèques PDF indisponibles');
+ // Préserver la note, les commentaires et les coches issus du registre validé.
+ // La construction utilise uniquement une copie en mémoire, sans sauvegarde historique.
+ const r=JSON.parse(JSON.stringify(row));
+ r.note=Number(f.note);
+ r.correctedAt=f.correctedAt;
+ r.savedEvaluationId=f.savedEvaluationId;
+ r.marks=f.marks||row.marks||{};
+ r.comments234=f.comments234||row.comments234||{};
+ const d=r.data||{};
+ const raw=d.tpProject||d.sourceProject||d.project||d.projet||d.tp?.project||null;
+ const p=raw?.schema==='evaluation.tp.v1'&&raw.data?raw.data:raw;
+ if(!p||!Array.isArray(p.questions))throw Error('Projet complet introuvable dans la copie validée : export PDF suspendu (aucune version simplifiée).');
+ let host=null;
+ try{
+   host=await builder(r,p);
+   const pages=[...host.querySelectorAll('.v206pdf-page')];
+   if(!pages.length||pages.length>150)throw Error('Nombre de pages PDF anormal : '+pages.length);
+   const {jsPDF}=window.jspdf;
+   const pdf=new jsPDF({orientation:'portrait',unit:'mm',format:'a4',compress:true});
+   for(let i=0;i<pages.length;i++){
+     let canvas;
+     try{canvas=await window.html2canvas(pages[i],{scale:1.8,useCORS:true,backgroundColor:'#fff',logging:false,windowWidth:794,windowHeight:1123})}
+     catch(first){console.warn('Capture V206 allégée, page '+(i+1),first);canvas=await window.html2canvas(pages[i],{scale:1.1,useCORS:true,backgroundColor:'#fff',logging:false,windowWidth:794,windowHeight:1123})}
+     if(!canvas||canvas.width<10||canvas.height<10)throw Error('Page '+(i+1)+' vide');
+     if(i)pdf.addPage('a4','portrait');
+     pdf.addImage(canvas.toDataURL('image/jpeg',.95),'JPEG',0,0,210,297,undefined,'FAST');
+   }
+   const safe=v=>asString(v).replace(/[^a-z0-9_-]+/gi,'_').slice(0,55);
+   const name=safe(session.student)+'_'+safe(p.publicId||p.id||session.tpCode)+'_CORRIGE.pdf';
+   const blob=pdf.output('blob');
+   if(!blob||blob.size<100||blob.size>25*1048576)throw Error('Document PDF vide ou trop volumineux');
+   // Aucune route R2/D1, aucun marqueur de publication, aucune mutation de note.
+   await pdf.save(name,{returnPromise:true});
+   session.pdfReferenceV206={filename:name,blob,pages:pages.length,submissionId:session.remote.submission_id,evaluationId:f.savedEvaluationId};
+   return true;
+ }finally{host?.remove()}
+}
+const originalPDF=window.tp61GenerateCorrectionPdf;
+if(typeof originalPDF==='function')window.tp61GenerateCorrectionPdf=async function(...args){
+ if(!active)return originalPDF.apply(this,args);
+ if(active.readOnly){alert('Consultation seule : utiliser « Préparer le PDF local » pour la correction historique.');return false;}
+ const current=active;
+ // Ne pas produire une copie « officielle » pour un brouillon, meme si le moteur V1 le demande.
+ await flush(current);
+ const result=await tfabC6PdfOnValidation(current);
+ current.pdfOk=!!result;
+ return result;
+};
+window.addEventListener('beforeunload',e=>{if(active&&!active.readOnly&&!active.officialValidated){e.preventDefault();e.returnValue=''}});
+console.info('TFAB Consolidation C2: consultation read-only; export local sans validation; aucun depot automatique.');
+})();
+
+</script>
 <!-- Module E3C : activé exclusivement par clic, lecture seule -->
 <script id="tfab-e3c-rapprochement">
 (()=>{'use strict';
